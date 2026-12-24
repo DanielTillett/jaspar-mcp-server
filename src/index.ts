@@ -6,6 +6,7 @@
  * binding profile database (https://jaspar.elixir.no).
  */
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -128,7 +129,6 @@ function scanSequence(
   const hits: Hit[] = [];
   const absThreshold = threshold * maxScore;
 
-  const bases = ['A', 'C', 'G', 'T'] as const;
   const pwmMap: Record<string, number[]> = { A: pwm.A, C: pwm.C, G: pwm.G, T: pwm.T };
 
   // Scan forward strand
@@ -193,16 +193,20 @@ async function searchMatrices(args: Record<string, unknown>) {
   const params: Record<string, string | number> = { format: 'json' };
 
   if (args.tf_name) params.name = args.tf_name as string;
-  if (args.species) params.species = args.species as string;
+  if (args.species) params.tax_id = args.species as string;
   params.collection = (args.collection as string) || 'CORE';
   if (args.tf_class) params.tf_class = args.tf_class as string;
   if (args.tf_family) params.tf_family = args.tf_family as string;
-  params.page_size = (args.limit as number) || 25;
+  params.page_size = (args.limit as number) ?? 25;
+  params.page = (args.page as number) ?? 1;
 
   const res = await api.get('/matrix/', { params });
   const data = res.data;
+  if (!Array.isArray(data?.results)) return err('Invalid JASPAR results');
 
   return txt({
+    page: params.page,
+    has_more: Boolean(data.next),
     total: data.count ?? data.results?.length ?? 0,
     results: (data.results ?? []).map((m: any) => ({
       matrix_id: m.matrix_id,
@@ -267,7 +271,7 @@ async function scanSequenceMethod(args: Record<string, unknown>) {
     return err('sequence must contain only A, C, G, T characters');
   }
 
-  const threshold = (args.threshold as number) || 0.8;
+  const threshold = (args.threshold as number) ?? 0.8;
 
   const res = await api.get(`/matrix/${matrixId}/`);
   const m = res.data;
@@ -304,7 +308,7 @@ async function variantImpact(args: Record<string, unknown>) {
     return err('alt_sequence must contain only A, C, G, T characters');
   }
 
-  const threshold = (args.threshold as number) || 0.8;
+  const threshold = (args.threshold as number) ?? 0.8;
 
   const res = await api.get(`/matrix/${matrixId}/`);
   const m = res.data;
@@ -367,12 +371,14 @@ function listCollections() {
   return txt({ collections });
 }
 
-async function listSpecies() {
-  const res = await api.get('/species/', { params: { format: 'json' } });
-  return txt({
-    total: res.data.count ?? res.data.results?.length ?? 0,
-    species: res.data.results ?? res.data,
+async function listSpecies(args: Record<string, unknown>) {
+  const page = (args.page as number) ?? 1;
+  const res = await api.get('/species/', {
+    params: { format: 'json', page, page_size: args.limit ?? 100 },
   });
+  const rows = res.data?.results ?? res.data;
+  if (!Array.isArray(rows)) return err('Invalid JASPAR species response');
+  return txt({ total: res.data.count ?? rows.length, page, has_more: Boolean(res.data.next), species: rows });
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +400,7 @@ const server = new Server(
   { capabilities: { tools: {} } },
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
+const catalog = {
   tools: [
     {
       name: 'jaspar_data',
@@ -417,55 +423,60 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             ].join('\n'),
           },
           matrix_id: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'JASPAR matrix ID (e.g., "MA0139.1"). For get_matrix, get_pwm, scan_sequence, variant_impact.',
           },
           tf_name: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Transcription factor name to search (e.g., "CTCF"). For search_matrices.',
           },
           species: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Taxonomy ID (e.g., "9606" for human). For search_matrices.',
           },
           collection: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'JASPAR collection (default: "CORE"). For search_matrices.',
           },
           tf_class: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'TF structural class. For search_matrices.',
           },
           tf_family: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'TF family. For search_matrices.',
           },
           sequence: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'DNA sequence to scan (A/C/G/T only). For scan_sequence.',
           },
           ref_sequence: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Reference DNA sequence. For variant_impact.',
           },
           alt_sequence: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Alternate DNA sequence. For variant_impact.',
           },
           threshold: {
-            type: 'number',
+            type: 'number', minimum: 0, maximum: 1,
             description: 'Score threshold as fraction of max possible score (default: 0.8). For scan_sequence, variant_impact.',
           },
+          page: { type: 'integer', minimum: 1, description: 'Page for search_matrices or list_species (default 1).' },
           limit: {
-            type: 'integer',
-            description: 'Max results to return (default: 25). For search_matrices.',
+            type: 'integer', minimum: 1, maximum: 100,
+            description: 'Page size for search_matrices (default 25) or list_species (default 100).',
           },
         },
         required: ['method'],
+        additionalProperties: false,
       },
     },
   ],
-}));
+};
+
+const validate = new AjvJsonSchemaValidator().getValidator(catalog.tools[0].inputSchema);
+server.setRequestHandler(ListToolsRequestSchema, async () => catalog);
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name !== 'jaspar_data') {
@@ -473,6 +484,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+  const check = validate(args);
+  if (!check.valid) return err(check.errorMessage);
   const method = args.method as string;
 
   try {
@@ -490,7 +503,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'list_collections':
         return listCollections();
       case 'list_species':
-        return await listSpecies();
+        return await listSpecies(args);
       default:
         return err(`Unknown method: ${method}. Valid: ${METHODS.join(', ')}`);
     }
