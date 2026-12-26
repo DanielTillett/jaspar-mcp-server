@@ -35,3 +35,7 @@ test('rejects invalid pages and limits', async () => {
   await assert.rejects(call('list_species', { page: 0 }), /page/);
   await assert.rejects(call('search_matrices', { limit: 0 }), /limit/);
 });
+
+test('rejects an incomplete first page', async () => {
+  await assert.rejects(call('search_matrices', { tf_name: 'incomplete' }), /Incomplete JASPAR/i);
+});

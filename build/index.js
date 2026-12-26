@@ -146,6 +146,8 @@ async function searchMatrices(args) {
     params.page_size = args.limit ?? 25;
     params.page = args.page ?? 1;
     const res = await api.get('/matrix/', { params });
+    if (params.page === 1 && res.data?.count > 0 && !res.data.results?.length)
+        return err('Incomplete JASPAR first page');
     const data = res.data;
     if (!Array.isArray(data?.results))
         return err('Invalid JASPAR results');
@@ -168,6 +170,10 @@ async function getMatrix(args) {
     if (!matrixId)
         return err('matrix_id is required');
     const res = await api.get(`/matrix/${matrixId}/`);
+    const actual = res.data?.matrix_id;
+    if (typeof actual !== 'string' ||
+        (actual !== matrixId && actual.split('.')[0] !== matrixId))
+        return err('Unexpected JASPAR matrix');
     const m = res.data;
     return txt({
         matrix_id: m.matrix_id,
@@ -187,6 +193,10 @@ async function getPWM(args) {
     if (!matrixId)
         return err('matrix_id is required');
     const res = await api.get(`/matrix/${matrixId}/`);
+    const actual = res.data?.matrix_id;
+    if (typeof actual !== 'string' ||
+        (actual !== matrixId && actual.split('.')[0] !== matrixId))
+        return err('Unexpected JASPAR matrix');
     const m = res.data;
     if (!m.pfm)
         return err('No PFM data available for this matrix');
@@ -212,6 +222,10 @@ async function scanSequenceMethod(args) {
     }
     const threshold = args.threshold ?? 0.8;
     const res = await api.get(`/matrix/${matrixId}/`);
+    const actual = res.data?.matrix_id;
+    if (typeof actual !== 'string' ||
+        (actual !== matrixId && actual.split('.')[0] !== matrixId))
+        return err('Unexpected JASPAR matrix');
     const m = res.data;
     if (!m.pfm)
         return err('No PFM data available for this matrix');
@@ -246,6 +260,10 @@ async function variantImpact(args) {
     }
     const threshold = args.threshold ?? 0.8;
     const res = await api.get(`/matrix/${matrixId}/`);
+    const actual = res.data?.matrix_id;
+    if (typeof actual !== 'string' ||
+        (actual !== matrixId && actual.split('.')[0] !== matrixId))
+        return err('Unexpected JASPAR matrix');
     const m = res.data;
     if (!m.pfm)
         return err('No PFM data available for this matrix');
